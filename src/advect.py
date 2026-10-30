@@ -19,6 +19,15 @@ def _cubic_periodic_weights(xi: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray, 
     return w0, w1, w2, w3
 
 
+def _cubic_left_weights(xi: jnp.array) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Uniform cubic Lagrange weights for left boundary."""
+    w0 = -((xi - 1) * (xi - 2) * (xi - 3)) / 6.0
+    w1 = (xi * (xi - 2) * (xi - 3)) / 2.0
+    w2 = -(xi * (xi - 1) * (xi - 3)) / 2.0
+    w3 = (xi * (xi - 1) * (xi - 2)) / 6.0
+    return w0, w1, w2, w3
+
+
 def _cubic_periodic_sample(f1d: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
     """Sample a periodic uniform 1D field at fractional grid indices ``s`` (any real → wrapped)."""
     n = f1d.shape[0]
@@ -34,6 +43,35 @@ def _cubic_periodic_sample(f1d: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
     y3 = f1d[kp2]
     w0, w1, w2, w3 = _cubic_periodic_weights(xi)
     return w0 * y0 + w1 * y1 + w2 * y2 + w3 * y3
+
+
+def _cubic_nonperiodic_sample(f1d: jnp.ndarray, s: jnp.ndarray) -> jnp.ndarray:
+    """Sample a nonperiodic uniform 1D field at fractional grid indices ``s`` (any real → wrapped)."""
+    n = f1d.shape[0]
+    s = jnp.clip(s, 0.0, n - 1.0)  # Remove modulo since we are nonperiodic
+
+    # Left boundary
+    w0, w1, w2, w3 = _cubic_left_weights(s)
+    y_left = w0 * f1d[0] + w1 * f1d[1] + w2 * f1d[2] + w3 * f1d[3]
+
+    # Center
+    k = jnp.clip(jnp.floor(s).astype(jnp.int32), 1, n - 3)
+    xi = s - k
+    w0, w1, w2, w3 = _cubic_periodic_weights(xi)
+    y_center = w0 * f1d[k - 1] + w1 * f1d[k] + w2 * f1d[k + 1] + w3 * f1d[k + 2]
+
+    # Right boundary
+    x_reflect = s - (n - 4)  # Use symmetry to reuse _cubic_left_weights
+    w0, w1, w2, w3 = _cubic_left_weights(x_reflect)
+    y_right = w0 * f1d[n - 4] + w1 * f1d[n - 3] + w2 * f1d[n - 2] + w3 * f1d[n - 1]
+
+    # Select the correct y
+    return jnp.where(s < 1.0,
+                     y_left,
+                     jnp.where(
+                         s > (n - 3),
+                         y_right,
+                         y_center))
 
 
 def _adv_x(f: jnp.ndarray, grid: Grid, dt: float) -> jnp.ndarray:
@@ -57,7 +95,7 @@ def _adv_v(f: jnp.ndarray, grid: Grid, efield: jnp.ndarray, dt: float) -> jnp.nd
     s = jnp.mod(v_new + lv, period_v) / dv
 
     def interp_col(f_col: jnp.ndarray, s_col: jnp.ndarray) -> jnp.ndarray:
-        return jax.vmap(_cubic_periodic_sample, in_axes=(None, 0))(f_col, s_col)
+        return jax.vmap(_cubic_nonperiodic_sample, in_axes=(None, 0))(f_col, s_col)
 
     return jax.vmap(interp_col, in_axes=1, out_axes=1)(f, s)
 
